@@ -1,0 +1,39 @@
+# Render Blueprint — نشر بوت الألعاب 24/7
+# الاستعمال: ارفع محتوى مجلد deploy-upload على GitHub، ومن بعد New → Blueprint فـ Render.
+services:
+  - type: web
+    name: dictator-games-bot
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+
+      # 🔐 هادو كيتطلبهم Render وقت النشر (sync: false = ما كيتخزنوش فـ Git)
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: GUILD_ID
+        sync: false
+      - key: VOICE_CHANNEL_ID
+        sync: false
+
+      # قاعدة البيانات فـ /tmp (كتبقى حتى لإعادة تشغيل الخدمة فقط)
+      # باش تبقى دائمة: زيد Disk وبدل DB_PATH لـ /var/data/bot.db
+      - key: DB_PATH
+        value: /tmp/bot.db
+
+      - key: STARTING_BALANCE
+        value: "1000"
+      - key: DAILY_AMOUNT
+        value: "500"
+      - key: MIN_BET
+        value: "10"
+      - key: MAX_BET
+        value: "100000"
+      - key: CURRENCY
+        value: "🪙"
