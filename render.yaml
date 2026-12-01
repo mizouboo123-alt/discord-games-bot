@@ -21,6 +21,9 @@ services:
         sync: false
       - key: VOICE_CHANNEL_ID
         sync: false
+      # قنوات صوتية متعددة (قناة واحدة لكل سيرفر) — IDs مفصولة بفواصل
+      - key: VOICE_CHANNEL_IDS
+        value: "1576679622135914639,1577373669468938270"
 
       # قاعدة البيانات فـ /tmp (كتبقى حتى لإعادة تشغيل الخدمة فقط)
       # باش تبقى دائمة: زيد Disk وبدل DB_PATH لـ /var/data/bot.db
