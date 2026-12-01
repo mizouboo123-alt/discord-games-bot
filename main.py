@@ -88,6 +88,15 @@ class GamesBot(commands.Bot):
             activity=discord.Activity(type=discord.ActivityType.playing, name="/roulette 🎰")
         )
 
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        """يسجل الأوامر فوراً فأي سيرفر جديد يدخل ليه البوت."""
+        try:
+            self.tree.copy_global_to(guild=guild)
+            await self.tree.sync(guild=guild)
+            log.info("تم تسجيل الأوامر في السيرفر الجديد: %s (%s)", guild.name, guild.id)
+        except discord.HTTPException as error:
+            log.warning("فشل تسجيل الأوامر في السيرفر %s: %s", guild.id, error)
+
     # ------------------------------------------------------- معالجة الأخطاء
     async def on_app_command_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError
