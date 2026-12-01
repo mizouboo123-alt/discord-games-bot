@@ -34,5 +34,23 @@ MAX_BET: int = _int("MAX_BET", 100_000)
 CURRENCY: str = os.getenv("CURRENCY", "🪙").strip() or "🪙"
 
 # ---------------------------------------------------------------- الصوت
-# ID قناة صوتية باش البوت يبقى فيها ديما (اختياري)
-VOICE_CHANNEL_ID: int | None = _int("VOICE_CHANNEL_ID", 0) or None
+def _id_list(name: str) -> tuple[int, ...]:
+    """يقرأ قائمة IDs مفصولة بفواصل من متغيرات البيئة."""
+    raw = os.getenv(name, "")
+    ids: list[int] = []
+    for part in raw.replace(";", ",").split(","):
+        part = part.strip()
+        if part.isdigit():
+            value = int(part)
+            if value not in ids:
+                ids.append(value)
+    return tuple(ids)
+
+
+# قنوات صوتية باش البوت يبقى فيها ديما (اختياري).
+# يمكن وضع أكثر من قناة (فكل سيرفر) مفصولة بفواصل، مثال:
+# VOICE_CHANNEL_ID=123456789,987654321
+VOICE_CHANNEL_IDS: tuple[int, ...] = _id_list("VOICE_CHANNEL_IDS") or _id_list(
+    "VOICE_CHANNEL_ID"
+)
+VOICE_CHANNEL_ID: int | None = VOICE_CHANNEL_IDS[0] if VOICE_CHANNEL_IDS else None
