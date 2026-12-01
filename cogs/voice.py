@@ -1,4 +1,8 @@
-"""البقاء داخل قناة صوتية: اتصال دائم + رجوع تلقائي إلا تطرد البوت."""
+"""البقاء داخل قنوات صوتية: اتصال دائم + رجوع تلقائي إلا تطرد البوت.
+
+يدعم عدة سيرفرات فنفس الوقت: كل سيرفر عندو قناة صوتية مستهدفة،
+والبوت كيحافظ على الاتصال فيها بلا ما يخرج من السيرفرات الأخرى.
+"""
 
 from __future__ import annotations
 
@@ -15,12 +19,12 @@ log = logging.getLogger("games-bot.voice")
 
 
 class Voice(commands.Cog):
-    """يدير بقاء البوت فقناة صوتية معينة."""
+    """يدير بقاء البوت فقنوات صوتية محددة (قناة واحدة لكل سيرفر)."""
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.channel_id: int | None = config.VOICE_CHANNEL_ID
-        self.auto: bool = bool(self.channel_id)
+        self.channel_ids: list[int] = list(config.VOICE_CHANNEL_IDS)
+        self.auto: bool = bool(self.channel_ids)
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
 
@@ -46,43 +50,47 @@ class Voice(commands.Cog):
             await asyncio.sleep(30)
 
     # ------------------------------------------------------------ الاتصال
-    async def _resolve_channel(self) -> discord.VoiceChannel | None:
-        if not self.channel_id:
-            return None
-        channel = self.bot.get_channel(self.channel_id)
+    async def _resolve_channel(self, channel_id: int) -> discord.VoiceChannel | None:
+        channel = self.bot.get_channel(channel_id)
         if channel is None:
             try:
-                channel = await self.bot.fetch_channel(self.channel_id)
+                channel = await self.bot.fetch_channel(channel_id)
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 return None
         return channel if isinstance(channel, discord.VoiceChannel) else None
 
+    async def _targets(self) -> list[discord.VoiceChannel]:
+        """يرجع القنوات المستهدفة المتوفرة، قناة واحدة كحد أقصى لكل سيرفر."""
+        per_guild: dict[int, discord.VoiceChannel] = {}
+        for channel_id in list(self.channel_ids):
+            channel = await self._resolve_channel(channel_id)
+            if channel is not None:
+                per_guild[channel.guild.id] = channel
+        return list(per_guild.values())
+
     async def _ensure_connected(self) -> None:
         async with self._lock:
-            channel = await self._resolve_channel()
-            if channel is None:
-                log.warning("قناة الصوت %s ما كايناش أو ما عندهاش صلاحية الوصول.", self.channel_id)
-                return
+            for channel in await self._targets():
+                voice_client = channel.guild.voice_client
+                if voice_client is not None and voice_client.is_connected():
+                    if voice_client.channel and voice_client.channel.id != channel.id:
+                        await voice_client.move_to(channel)
+                        log.info("رجعت لقناة الصوت: %s", channel.name)
+                    continue
 
-            voice_client = channel.guild.voice_client
-            if voice_client is not None and voice_client.is_connected():
-                if voice_client.channel and voice_client.channel.id != channel.id:
-                    await voice_client.move_to(channel)
-                    log.info("رجعت لقناة الصوت: %s", channel.name)
-                return
+                if voice_client is not None:
+                    try:
+                        await voice_client.disconnect(force=True)
+                    except Exception:  # noqa: BLE001
+                        pass
 
-            if voice_client is not None:
                 try:
-                    await voice_client.disconnect(force=True)
-                except Exception:  # noqa: BLE001
-                    pass
+                    await channel.connect(timeout=30.0, reconnect=True, self_deaf=True)
+                    log.info("دخلت لقناة الصوت: %s", channel.name)
+                except Exception as error:  # noqa: BLE001
+                    log.warning("ما قدرتش ندخل لقناة الصوت %s: %s", channel.name, error)
 
-            try:
-                await channel.connect(timeout=30.0, reconnect=True, self_deaf=True)
-                log.info("دخلت لقناة الصوت: %s", channel.name)
-            except Exception as error:  # noqa: BLE001
-                log.warning("ما قدرتش ندخل لقناة الصوت %s: %s", channel.name, error)
-
+    # ------------------------------------------------------------ الأحداث
     @commands.Cog.listener()
     async def on_voice_state_update(
         self,
@@ -95,16 +103,26 @@ class Voice(commands.Cog):
         if not self.auto:
             return
 
-        kicked = after.channel is None
-        moved_away = (
-            self.channel_id is not None
-            and after.channel is not None
-            and after.channel.id != self.channel_id
-        )
-        if kicked or moved_away:
-            log.warning("تطردت/تنقلت من قناة الصوت — غادي نرجع بعد ثانيتين.")
-            await asyncio.sleep(2)
-            await self._ensure_connected()
+        guild = after.channel.guild if after.channel else before.channel.guild if before.channel else None
+        if guild is None:
+            return
+
+        # شنو هي القنوات المستهدفة فهاد السيرفر؟
+        target_ids: set[int] = set()
+        for channel_id in self.channel_ids:
+            channel = self.bot.get_channel(channel_id)
+            if channel is not None and channel.guild.id == guild.id:
+                target_ids.add(channel_id)
+        if not target_ids:
+            return
+
+        # واقف فالقناة الصحيحة؟ ما نديرو والو.
+        if after.channel is not None and after.channel.id in target_ids:
+            return
+
+        log.warning("تطردت/تنقلت من قناة الصوت فـ %s — غادي نرجع بعد ثانيتين.", guild.name)
+        await asyncio.sleep(2)
+        await self._ensure_connected()
 
     # ------------------------------------------------------------ الأوامر
     group = app_commands.Group(
@@ -122,15 +140,28 @@ class Voice(commands.Cog):
         target = channel
         if target is None and interaction.user.voice and interaction.user.voice.channel:
             target = interaction.user.voice.channel
-        if target is None:
-            target = await self._resolve_channel()
+        if target is None and interaction.guild is not None:
+            for channel_id in self.channel_ids:
+                resolved = self.bot.get_channel(channel_id)
+                if resolved is not None and resolved.guild.id == interaction.guild.id:
+                    target = resolved  # type: ignore[assignment]
+                    break
         if target is None:
             await interaction.response.send_message(
                 "❌ ما لقيتش قناة صوتية. حدد قناة أو ادخل لقناة صوتية أولاً.", ephemeral=True
             )
             return
 
-        self.channel_id = target.id
+        # نحيدو القناة القديمة ديال نفس السيرفر ونزيدو هادي.
+        kept: list[int] = []
+        for channel_id in self.channel_ids:
+            resolved = self.bot.get_channel(channel_id)
+            if resolved is not None and resolved.guild.id == target.guild.id:
+                continue
+            kept.append(channel_id)
+        if target.id not in kept:
+            kept.append(target.id)
+        self.channel_ids = kept
         self.auto = True
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._keepalive(), name="voice-keepalive")
@@ -148,19 +179,28 @@ class Voice(commands.Cog):
                 "❌ ما قدرتش ندخل للقناة. تأكد من صلاحية **Connect** للبوت.", ephemeral=True
             )
 
-    @group.command(name="leave", description="خرج البوت من قناة الصوت (حتى يتوقف الرجوع التلقائي)")
+    @group.command(name="leave", description="خرج البوت من قناة الصوت ديال هاد السيرفر")
     async def leave(self, interaction: discord.Interaction) -> None:
-        self.auto = False
-        voice_client = interaction.guild.voice_client
+        kept: list[int] = []
+        for channel_id in self.channel_ids:
+            resolved = self.bot.get_channel(channel_id)
+            if resolved is not None and interaction.guild is not None and resolved.guild.id == interaction.guild.id:
+                continue
+            kept.append(channel_id)
+        self.channel_ids = kept
+        if not self.channel_ids:
+            self.auto = False
+
+        voice_client = interaction.guild.voice_client if interaction.guild else None
         if voice_client is not None:
             await voice_client.disconnect(force=True)
         await interaction.response.send_message(
-            "👋 خرجت من قناة الصوت. استعمل `/voice join` باش يرجع.", ephemeral=True
+            "👋 خرجت من قناة الصوت ديال هاد السيرفر. استعمل `/voice join` باش يرجع.", ephemeral=True
         )
 
     @group.command(name="status", description="واش البوت داخل قناة صوت دابا؟")
     async def status(self, interaction: discord.Interaction) -> None:
-        voice_client = interaction.guild.voice_client
+        voice_client = interaction.guild.voice_client if interaction.guild else None
         if voice_client is not None and voice_client.is_connected():
             state = "مفعّل ✅" if self.auto else "متوقف ⏸️"
             await interaction.response.send_message(
