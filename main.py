@@ -92,8 +92,18 @@ class GamesBot(commands.Bot):
         assert self.user is not None
         log.info("البوت متصل: %s (%s)", self.user, self.user.id)
         await self.change_presence(
-            activity=discord.Activity(type=discord.ActivityType.playing, name="/roulette 🎰")
+            activity=discord.Activity(type=discord.ActivityType.playing, name="/party roulette 🎉")
         )
+
+        # تحديث أوامر كل السيرفرات عند كل تشغيل، حتى تظهر الأوامر الجديدة فوراً
+        # فجميع السيرفرات (ماشي غير السيرفر المحدد فـ GUILD_ID).
+        for guild in self.guilds:
+            try:
+                self.tree.copy_global_to(guild=guild)
+                await self.tree.sync(guild=guild)
+                log.info("تم تحديث أوامر السيرفر: %s (%s)", guild.name, guild.id)
+            except discord.HTTPException as error:
+                log.warning("فشل تحديث أوامر السيرفر %s: %s", guild.id, error)
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
         """يسجل الأوامر فوراً فأي سيرفر جديد يدخل ليه البوت."""
