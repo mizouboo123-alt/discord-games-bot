@@ -39,6 +39,17 @@ class General(commands.Cog):
             inline=False,
         )
         embed.add_field(
+            name="🎉 ألعاب جماعية",
+            value=(
+                "`/party roulette` — روليت الإقصاء (حتى 20 لاعب، آخر واحد كيربح)\n"
+                "`/party bomb` — القنبلة (رميها قبل ما تنفجر)\n"
+                "`/party wyr` — لو خيروك (تصويت الجماعة)\n"
+                "`/party quiz` — تحدي المعلومات (أول جواب صحيح كيربح)\n"
+                "`/party poll <سؤال> <خيار> <خيار> ...` — تصويت سريع"
+            ),
+            inline=False,
+        )
+        embed.add_field(
             name="💰 الاقتصاد",
             value=(
                 "`/balance [عضو]` — شوف الرصيد\n"
