@@ -19,7 +19,14 @@ logging.basicConfig(
 )
 log = logging.getLogger("games-bot")
 
-EXTENSIONS = ("cogs.general", "cogs.economy", "cogs.games", "cogs.voice", "cogs.admin")
+EXTENSIONS = (
+    "cogs.general",
+    "cogs.economy",
+    "cogs.games",
+    "cogs.partygames",
+    "cogs.voice",
+    "cogs.admin",
+)
 
 _LOCK_HANDLE = None
 
