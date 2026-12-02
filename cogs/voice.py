@@ -71,13 +71,22 @@ class Voice(commands.Cog):
     async def _ensure_connected(self) -> None:
         async with self._lock:
             for channel in await self._targets():
-                voice_client = channel.guild.voice_client
-                if voice_client is not None and voice_client.is_connected():
-                    if voice_client.channel and voice_client.channel.id != channel.id:
+                guild = channel.guild
+                voice_client = guild.voice_client
+
+                # الحالة الحقيقية حسب Discord (ماشي غير الكائن المحلي)
+                me = guild.me
+                current_id: int | None = None
+                if me is not None and me.voice is not None and me.voice.channel is not None:
+                    current_id = me.voice.channel.id
+
+                if voice_client is not None and voice_client.is_connected() and current_id is not None:
+                    if current_id != channel.id:
                         await voice_client.move_to(channel)
                         log.info("رجعت لقناة الصوت: %s", channel.name)
                     continue
 
+                # إلا كان الكائن كيقول شغال ولكن Discord ما عارفش بيه (اتصال ميت)
                 if voice_client is not None:
                     try:
                         await voice_client.disconnect(force=True)
@@ -195,7 +204,7 @@ class Voice(commands.Cog):
         if voice_client is not None:
             await voice_client.disconnect(force=True)
         await interaction.response.send_message(
-            "👋 خرجت من قناة الصوت ديال هاد السيرفر. استعمل `/voice join` باش يرجع.", ephemeral=True
+            "👋 خرجت من قناة الصوت ديال هاد السيرفر. استعمل /voice join باش يرجع.", ephemeral=True
         )
 
     @group.command(name="status", description="واش البوت داخل قناة صوت دابا؟")
