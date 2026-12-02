@@ -2,17 +2,12 @@
 
 يدعم عدة سيرفرات فنفس الوقت: كل سيرفر عندو قناة صوتية مستهدفة،
 والبوت كيحافظ على الاتصال فيها بلا ما يخرج من السيرفرات الأخرى.
-
-ملاحظة مهمة: كل العمليات فهاد الملف محدودة بالوقت (timeout) حيت
-discord.py يقدر يبقى معلق فـ disconnect/connect إلا كان الاتصال ميت.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
-import time
 
 import discord
 from discord import app_commands
@@ -21,13 +16,6 @@ from discord.ext import commands
 import config
 
 log = logging.getLogger("games-bot.voice")
-
-# المدة القصوى للاتصال بمرحلة الصوت (ثواني)
-CONNECT_TIMEOUT = 25.0
-# المدة القصوى باش نحيدو اتصال قديم/ميت
-DISCONNECT_TIMEOUT = 8.0
-# كل شحال كنراقبو القنوات
-LOOP_INTERVAL = 20.0
 
 
 class Voice(commands.Cog):
@@ -39,68 +27,27 @@ class Voice(commands.Cog):
         self.auto: bool = bool(self.channel_ids)
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
-        self._watchdog_task: asyncio.Task[None] | None = None
-        self._last_tick: float = time.monotonic()
-        self._failures: dict[int, int] = {}
-        self._next_try: dict[int, float] = {}
 
     # ------------------------------------------------------------- الحياة
     async def cog_load(self) -> None:
-        self._last_tick = time.monotonic()
         if self.auto:
-            self._start()
-        self._watchdog_task = asyncio.create_task(self._watchdog(), name="voice-watchdog")
-
-    async def cog_unload(self) -> None:
-        for task in (self._task, self._watchdog_task):
-            if task is not None:
-                task.cancel()
-
-    def _start(self) -> None:
-        if self._task is None or self._task.done():
-            self._last_tick = time.monotonic()
             self._task = asyncio.create_task(self._keepalive(), name="voice-keepalive")
 
-    async def _keepalive(self) -> None:
-        try:
-            await self.bot.wait_until_ready()
-            while not self.bot.is_closed():
-                self._last_tick = time.monotonic()
-                if self.auto:
-                    try:
-                        await asyncio.wait_for(self._ensure_connected(), timeout=180.0)
-                    except asyncio.TimeoutError:
-                        log.warning("المراقبة ديال الصوت تسنّت بزاف — غادي نعاود نبدا من جديد.")
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as error:  # noqa: BLE001
-                        log.warning("فشل الاتصال بالصوت: %s", error)
-                await asyncio.sleep(LOOP_INTERVAL)
-        except asyncio.CancelledError:
-            raise
-        except BaseException:  # noqa: BLE001
-            log.exception("المهمة ديال الصوت طاحت — كنعاود نشغلها.")
-            await asyncio.sleep(10)
-            self._start()
+    async def cog_unload(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
 
-    async def _watchdog(self) -> None:
-        """إلا ماتت المهمة ولا تعلّقت، كنعاودو نشعلوها."""
+    async def _keepalive(self) -> None:
+        await self.bot.wait_until_ready()
         while not self.bot.is_closed():
-            await asyncio.sleep(45)
-            try:
-                if not self.auto:
-                    continue
-                if self._task is None or self._task.done():
-                    log.warning("حارس الصوت: المهمة ماشي خدامة — كنعاود نشغلها.")
-                    self._start()
-                elif time.monotonic() - self._last_tick > 240.0:
-                    log.warning("حارس الصوت: المراقبة معلقة — كنعاود نشغلها.")
-                    self._task.cancel()
-                    self._start()
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:  # noqa: BLE001
-                log.warning("حارس الصوت: %s", error)
+            if self.auto:
+                try:
+                    await self._ensure_connected()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:  # noqa: BLE001
+                    log.warning("فشل الاتصال بالصوت: %s", error)
+            await asyncio.sleep(30)
 
     # ------------------------------------------------------------ الاتصال
     async def _resolve_channel(self, channel_id: int) -> discord.VoiceChannel | None:
@@ -124,82 +71,33 @@ class Voice(commands.Cog):
     async def _ensure_connected(self) -> None:
         async with self._lock:
             for channel in await self._targets():
-                await self._ensure_guild(channel)
+                guild = channel.guild
+                voice_client = guild.voice_client
 
-    async def _drop_client(self, voice_client: discord.VoiceClient) -> None:
-        """كنحيدو اتصال قديم بلا ما نخليوه يعلق."""
-        with contextlib.suppress(Exception):
-            voice_client.stop()
-        try:
-            await asyncio.wait_for(
-                voice_client.disconnect(force=True), timeout=DISCONNECT_TIMEOUT
-            )
-        except Exception:  # noqa: BLE001  (TimeoutError داخل فيها)
-            pass
-        # نمسحو من الكاش ديال discord.py باش نقدر ندخلو من جديد
-        with contextlib.suppress(Exception):
-            voice_client.cleanup()
+                # الحالة الحقيقية حسب Discord (ماشي غير الكائن المحلي)
+                me = guild.me
+                current_id: int | None = None
+                if me is not None and me.voice is not None and me.voice.channel is not None:
+                    current_id = me.voice.channel.id
 
-    async def _ensure_guild(self, channel: discord.VoiceChannel) -> None:
-        guild = channel.guild
-        guild_id = guild.id
-        voice_client = guild.voice_client
+                if voice_client is not None and voice_client.is_connected() and current_id is not None:
+                    if current_id != channel.id:
+                        await voice_client.move_to(channel)
+                        log.info("رجعت لقناة الصوت: %s", channel.name)
+                    continue
 
-        # الحالة الحقيقية حسب Discord (ماشي غير الكائن المحلي)
-        me = guild.me
-        live_id: int | None = None
-        if me is not None and me.voice is not None and me.voice.channel is not None:
-            live_id = me.voice.channel.id
+                # إلا كان الكائن كيقول شغال ولكن Discord ما عارفش بيه (اتصال ميت)
+                if voice_client is not None:
+                    try:
+                        await voice_client.disconnect(force=True)
+                    except Exception:  # noqa: BLE001
+                        pass
 
-        if voice_client is not None and voice_client.is_connected():
-            if live_id == channel.id:
-                self._failures[guild_id] = 0
-                self._next_try.pop(guild_id, None)
-                return
-            if live_id is not None:
                 try:
-                    await asyncio.wait_for(
-                        voice_client.move_to(channel), timeout=DISCONNECT_TIMEOUT
-                    )
-                    log.info("رجعت لقناة الصوت: %s", channel.name)
-                    self._failures[guild_id] = 0
-                    return
+                    await channel.connect(timeout=30.0, reconnect=True, self_deaf=True)
+                    log.info("دخلت لقناة الصوت: %s", channel.name)
                 except Exception as error:  # noqa: BLE001
-                    log.warning("ما قدرتش نتنقل لـ %s: %s", channel.name, error)
-
-        if time.monotonic() < self._next_try.get(guild_id, 0.0):
-            return  # مازال فمدة الانتظار ديال هاد السيرفر
-
-        # واش كاين اتصال ميت؟ نحيدوه قبل ما نعاودو
-        if voice_client is not None:
-            await self._drop_client(voice_client)
-
-        try:
-            await asyncio.wait_for(
-                channel.connect(
-                    timeout=CONNECT_TIMEOUT,
-                    reconnect=True,
-                    self_deaf=True,
-                ),
-                timeout=CONNECT_TIMEOUT + 15.0,
-            )
-            log.info("دخلت لقناة الصوت: %s", channel.name)
-            self._failures[guild_id] = 0
-            self._next_try.pop(guild_id, None)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:  # noqa: BLE001
-            fails = self._failures.get(guild_id, 0) + 1
-            self._failures[guild_id] = fails
-            delay = min(120.0, LOOP_INTERVAL * (2 ** min(fails - 1, 3)))
-            self._next_try[guild_id] = time.monotonic() + delay
-            log.warning(
-                "ما قدرتش ندخل لقناة الصوت %s (محاولة %s، كنعاود من بعد %ss): %s",
-                channel.name,
-                fails,
-                int(delay),
-                error or "انتهت المدة",
-            )
+                    log.warning("ما قدرتش ندخل لقناة الصوت %s: %s", channel.name, error)
 
     # ------------------------------------------------------------ الأحداث
     @commands.Cog.listener()
@@ -229,13 +127,10 @@ class Voice(commands.Cog):
 
         # واقف فالقناة الصحيحة؟ ما نديرو والو.
         if after.channel is not None and after.channel.id in target_ids:
-            self._failures[guild.id] = 0
-            self._next_try.pop(guild.id, None)
             return
 
         log.warning("تطردت/تنقلت من قناة الصوت فـ %s — غادي نرجع بعد ثانيتين.", guild.name)
         await asyncio.sleep(2)
-        self._next_try.pop(guild.id, None)  # نحيدو الانتظار باش يرجع دغيا
         await self._ensure_connected()
 
     # ------------------------------------------------------------ الأوامر
@@ -277,9 +172,8 @@ class Voice(commands.Cog):
             kept.append(target.id)
         self.channel_ids = kept
         self.auto = True
-        self._next_try.pop(target.guild.id, None)
-        self._failures[target.guild.id] = 0
-        self._start()
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._keepalive(), name="voice-keepalive")
 
         await interaction.response.defer(ephemeral=True)
         await self._ensure_connected()
@@ -308,7 +202,7 @@ class Voice(commands.Cog):
 
         voice_client = interaction.guild.voice_client if interaction.guild else None
         if voice_client is not None:
-            await self._drop_client(voice_client)
+            await voice_client.disconnect(force=True)
         await interaction.response.send_message(
             "👋 خرجت من قناة الصوت ديال هاد السيرفر. استعمل `/voice join` باش يرجع.", ephemeral=True
         )
